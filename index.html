@@ -2756,7 +2756,21 @@ tbody td{padding:10px 12px;vertical-align:middle;color:var(--text2);}
                    font-size:.82rem;color:var(--text);background:#fff;cursor:pointer;font-weight:600;">
             <option value="">전체</option>
           </select>
+          <!-- [v547] 이름 검색 입력 — 입력만으로는 조회하지 않음(조회 버튼 / Enter 키로만 반영) -->
+          <div style="position:relative;display:inline-flex;align-items:center;">
+            <input id="rv-s-name" type="text" placeholder="이름 검색" autocomplete="off"
+              oninput="rvMarkCondDirty()"
+              onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();roomviewSearch();}"
+              style="height:32px;width:120px;border:1px solid var(--border);border-radius:6px;padding:0 24px 0 8px;
+                     font-size:.82rem;color:var(--text);background:#fff;font-weight:600;box-sizing:border-box;">
+            <button type="button" id="rv-s-name-clear" onclick="rvNameClear()" title="이름 지우기"
+              style="display:none;position:absolute;right:4px;top:50%;transform:translateY(-50%);width:18px;height:18px;
+                     border:none;border-radius:50%;background:var(--border2);color:var(--muted);font-size:.68rem;line-height:18px;
+                     padding:0;cursor:pointer;">✕</button>
+          </div>
           <button class="btn btn-primary btn-sm" onclick="roomviewSearch()">🔍 조회</button>
+          <!-- [v547] 조건 변경 후 미조회 안내 -->
+          <span id="rv-cond-hint" style="display:none;font-size:.75rem;color:#b45309;font-weight:600;">⚠ 조건이 변경되었습니다. 조회를 눌러주세요</span>
         </div>
 
         <!-- M-03: 수양관 안내도 이미지 -->
@@ -12421,7 +12435,7 @@ var USE_SHEET   = function(){ return !!API_URL && API_URL.startsWith('http'); };
 // ── 캐시 버전 관리 ─────────────────────────────────────
 // VW_COLS 기준 새 스키마(event/parish/district/group 등)로 변경됐으므로
 // 구형 캐시(hocha/busNum/leaveBusNum 키 사용)를 자동 무효화
-var CACHE_VERSION = 'v546_busview_badge_click_roster_popup';
+var CACHE_VERSION = 'v547_roomview_name_search_click_only';
 (function invalidateOldCache(){
   try {
     var savedVer = localStorage.getItem('retreat_cache_ver');
@@ -13436,15 +13450,18 @@ function switchPanel(name, skipRender) {
       if(_goalLoaded){
         _busApplyGoalEvent('roomview-sel-event', 'roomview-sel-year');
         _applySeasonEventLock('roomview-sel-type', 'roomview-sel-event');
+        _rvCaptureCond(); // [v547] 패널 진입 최초 조회 조건 확정
         if(USE_SHEET()){ roomRestore(roomRenderView); } else { roomRenderView(); }
       } else if(USE_SHEET()){
         _goalFetchFromSheet(function(){
           _busApplyGoalEvent('roomview-sel-event', 'roomview-sel-year');
           _applySeasonEventLock('roomview-sel-type', 'roomview-sel-event');
+          _rvCaptureCond(); // [v547]
           roomRestore(roomRenderView);
         }, {});
       } else {
         _applySeasonEventLock('roomview-sel-type', 'roomview-sel-event');
+        _rvCaptureCond(); // [v547]
         roomRenderView();
       }
     }
@@ -21071,7 +21088,11 @@ function rvApplyDefaultScope(){
 
   populateParishSelect('rv-s-parish', '전체');
   pSel.onchange = function(){ rvParishChange(); };
-  dSel.onchange = function(){ roomRenderView(); };
+  // [v547] 구역 변경 시 즉시 조회하지 않음 — 조회 버튼 클릭 시에만 반영(변경 안내만 표시)
+  dSel.onchange = function(){ rvMarkCondDirty(); };
+  // [v547] 패널 진입 시 이름 검색어 초기화 + 년도/종류/회차 변경 감시 바인딩(1회)
+  var nmInp = $id('rv-s-name'); if(nmInp) nmInp.value = '';
+  _rvBindCondWatch();
 
   if(!isAdmin && currentUser.parish){
     pSel.value = currentUser.parish;
@@ -21103,9 +21124,51 @@ function rvParishChange(){
       dSel.appendChild(opt);
     });
   }
-  roomRenderView();
+  // [v547] 교구 변경 시 구역 목록만 갱신하고 조회하지 않음(조회 버튼 클릭 시에만 반영)
+  rvMarkCondDirty();
+}
+// ── [v547] 숙소배정현황 조회조건 스냅샷 ──────────────────────────────────
+// 조회 버튼(또는 이름 입력란 Enter) 클릭 시점의 조건만 화면에 반영하기 위해
+// roomRenderView()는 콤보의 현재 값이 아니라 이 스냅샷을 기준으로 필터링한다.
+var _rvAppliedCond = null;
+var _rvCondWatchBound = false;
+function _rvReadCond(){
+  function v(id){ var el=$id(id); return el ? String(el.value||'').trim() : ''; }
+  return {
+    year: v('roomview-sel-year'), type: v('roomview-sel-type'), event: v('roomview-sel-event'),
+    parish: v('rv-s-parish'), district: v('rv-s-district'), name: v('rv-s-name')
+  };
+}
+function _rvCaptureCond(){
+  _rvAppliedCond = _rvReadCond();
+  rvMarkCondDirty();
+}
+// 현재 입력값이 마지막 조회조건과 다르면 안내 문구 표시 + 이름 지우기 버튼 표시 갱신
+function rvMarkCondDirty(){
+  var cur = _rvReadCond();
+  var clr = $id('rv-s-name-clear'); if(clr) clr.style.display = cur.name ? '' : 'none';
+  var hint = $id('rv-cond-hint'); if(!hint) return;
+  var a = _rvAppliedCond;
+  var dirty = !!a && ['year','type','event','parish','district','name'].some(function(k){ return a[k] !== cur[k]; });
+  hint.style.display = dirty ? '' : 'none';
+}
+function rvNameClear(){
+  var inp = $id('rv-s-name'); if(!inp) return;
+  inp.value = '';
+  rvMarkCondDirty();
+  inp.focus();
+}
+function _rvBindCondWatch(){
+  if(_rvCondWatchBound) return;
+  ['roomview-sel-year','roomview-sel-type','roomview-sel-event'].forEach(function(id){
+    var el = $id(id);
+    // 수양회종류는 인라인 onchange(회차 잠금)가 먼저 실행된 뒤 이 리스너가 실행되어 잠금 후 값 기준으로 비교됨
+    if(el) el.addEventListener('change', rvMarkCondDirty);
+  });
+  _rvCondWatchBound = true;
 }
 function roomviewSearch(){
+  _rvCaptureCond(); // [v547] 조회 클릭 시점 조건 확정
   if(USE_SHEET()){
     showLoading(true);
     roomRestore(function(){
@@ -21149,17 +21212,21 @@ function roomRenderView(){
 
   var current = (typeof currentUser!=='undefined'&&currentUser)?currentUser:{};
   // [v242] 교구/구역 조회 콤보 선택값 (역할별 기본값·잠금은 rvApplyDefaultScope()가 처리)
-  var selParish   = (($id('rv-s-parish')   ||{}).value||'').trim();
-  var selDistrict = (($id('rv-s-district') ||{}).value||'').trim();
+  // [v547] 콤보의 현재 값이 아닌 "마지막 조회 클릭 시점 조건"(_rvAppliedCond) 기준으로 필터
+  var _cond = _rvAppliedCond || _rvReadCond();
+  var selParish   = _cond.parish;
+  var selDistrict = _cond.district;
+  var selName     = _cond.name;
+  var nameQ       = String(selName||'').replace(/\s+/g,'').toLowerCase();
 
   // ── 년도·수양회종류·행사명 필터 (조회 콤보 기준) ──
   // [v208 버그수정] baseData를 참조(아래 빈값 체크)보다 반드시 먼저 계산해야 함.
   // 기존엔 baseData 선언(당시엔 아래쪽)보다 참조가 앞에 있어 데이터가 있을 때마다
   // "TypeError: Cannot read properties of undefined"로 함수가 즉시 중단되고,
   // 화면은 페이지 로드 시의 초기 문구("배정이 완료되지 않았습니다")에 멈춰 있었음.
-  var rvYear  = (function(){ var el=$id('roomview-sel-year');  return el?el.value:''; })();
-  var rvType  = (function(){ var el=$id('roomview-sel-type');  return el?el.value:''; })();
-  var rvEvent = (function(){ var el=$id('roomview-sel-event'); return el?el.value:''; })();
+  var rvYear  = _cond.year;
+  var rvType  = _cond.type;
+  var rvEvent = _cond.event;
 
   var yearTypeData = roomData.filter(function(d){
     if(rvYear  && String(d.year       ||'').trim() !== rvYear)  return false;
@@ -21175,8 +21242,28 @@ function roomRenderView(){
     return true;
   });
 
+  // [v547] 이름 검색(공백 무시·부분일치) — 교구/구역 범위 안에서만 적용
+  var scopeCnt = baseData.length;
+  if(nameQ){
+    baseData = baseData.filter(function(d){
+      return String(d.name||'').replace(/\s+/g,'').toLowerCase().indexOf(nameQ) >= 0;
+    });
+  }
+
+  // [v547] 이름 검색 결과 0명 — 범위 데이터는 있으나 이름이 일치하지 않는 경우 별도 안내
+  if(nameQ && scopeCnt && !baseData.length){
+    _rvBaseDataCache = [];
+    elEmpty.style.display='';
+    elContent.style.display='none';
+    var _d=document.createElement('div'); _d.textContent=selName;
+    elEmpty.innerHTML='<div style="text-align:center;padding:40px 0;"><div style="font-size:2rem;">🔎</div>'
+      +'<div style="margin-top:12px;color:var(--muted);font-size:.9rem;">\''+_d.innerHTML+'\' 이름으로 배정된 인원이 없습니다.<br>이름을 확인하거나 조회 조건을 변경해 주세요.</div></div>';
+    return;
+  }
+
   // 필터 후 데이터 없음
   if(!baseData.length){
+    _rvBaseDataCache = []; // [v547] 이전 조회 결과가 팝업에 남지 않도록 초기화
     elEmpty.style.display='';
     elContent.style.display='none';
     elEmpty.innerHTML='<div style="text-align:center;padding:40px 0;"><div style="font-size:2rem;">🔍</div>'
@@ -21189,19 +21276,28 @@ function roomRenderView(){
 
   // ── 역할 배너 ──
   var scopeBanner=$id('roomview-scope-banner');
+  // [v547] 이름 검색 시 배너 뒤에 결과 건수 부가
+  var _rvNameTxt = nameQ ? (' · 🔎 이름 \''+selName+'\' 검색 결과 '+baseData.length+'명') : '';
   if(scopeBanner){
     if(selDistrict){
       scopeBanner.style.display='';
       scopeBanner.style.background='#edf7f2';
       scopeBanner.style.border='1px solid #b8dfc8';
       scopeBanner.style.color='#1a5a38';
-      scopeBanner.textContent='🟢 '+esc(selDistrict)+' 관련 숙소 배정 현황만 표시됩니다.';
+      scopeBanner.textContent='🟢 '+esc(selDistrict)+' 관련 숙소 배정 현황만 표시됩니다.'+_rvNameTxt;
     } else if(selParish){
       scopeBanner.style.display='';
       scopeBanner.style.background='var(--sky)';
       scopeBanner.style.border='1px solid var(--border2)';
       scopeBanner.style.color='var(--navy)';
-      scopeBanner.textContent='🔵 '+esc(selParish)+' 관련 숙소 배정 현황만 표시됩니다.';
+      scopeBanner.textContent='🔵 '+esc(selParish)+' 관련 숙소 배정 현황만 표시됩니다.'+_rvNameTxt;
+    } else if(nameQ){
+      // [v547] 교구/구역 전체 + 이름 검색
+      scopeBanner.style.display='';
+      scopeBanner.style.background='var(--sky)';
+      scopeBanner.style.border='1px solid var(--border2)';
+      scopeBanner.style.color='var(--navy)';
+      scopeBanner.textContent='🔎 이름 \''+selName+'\' 검색 결과 '+baseData.length+'명';
     } else {
       scopeBanner.style.display='none';
     }
@@ -21360,7 +21456,9 @@ function rvOpenRoster(key){
   var bldg = parts[0], parish = parts[1], dist = parts[2];
 
   // 해당 구역 인원 필터 (rvToggleCard와 동일 기준)
-  var members = roomData.filter(function(d){
+  // [v547] roomData 전체 → 마지막 조회 결과(_rvBaseDataCache) 기준으로 변경
+  //        (년도·종류·회차 필터 누락 버그 수정 + 이름 검색 결과 반영)
+  var members = _rvBaseDataCache.filter(function(d){
     return d.building===bldg && (d.parish||'(교구 미지정)')===parish && (d.district||'(구역 미지정)')===dist;
   });
   // [v382] 팝업을 새로 열 때마다 정렬 상태를 "숙소 오름차순"으로 초기화
@@ -21924,6 +22022,8 @@ document.addEventListener('DOMContentLoaded', function() {
     'roomInputReset','roomSheetResetConfirm','roomResetAll','roomSaveToSheet','roomExportCSV','roomRestore','_getRoomFilter',
     'roomAddBuilding','roomAddGroup','roomAutoAssign','roomRenderBuildings','roomRenderView',
     'roomviewSearch',
+    // [v547] 숙소배정현황 이름검색/조회조건 스냅샷
+    'rvNameClear','rvMarkCondDirty','_rvCaptureCond',
     // [v539] 수양회종류 → 회차 잠금 공통함수 (roomview-sel-type onchange에서 직접 호출)
     '_applySeasonEventLock',
     'rvOpenRoster','rvOpenBuildingRoster','rvRosterRender','rvRosterFilter','rvRosterClose','rvSortByRoom','_rvSortRoomsAsc',
@@ -22011,6 +22111,7 @@ document.addEventListener('DOMContentLoaded', function() {
     roomAddBuilding:roomAddBuilding, roomAddGroup:roomAddGroup,
     roomAutoAssign:roomAutoAssign, roomRenderBuildings:roomRenderBuildings, roomRenderView:roomRenderView,
     roomviewSearch:roomviewSearch,
+    rvNameClear:rvNameClear, rvMarkCondDirty:rvMarkCondDirty, _rvCaptureCond:_rvCaptureCond,
     _applySeasonEventLock:_applySeasonEventLock,
     rvOpenRoster:rvOpenRoster, rvOpenBuildingRoster:rvOpenBuildingRoster, rvRosterRender:rvRosterRender, rvRosterFilter:rvRosterFilter, rvRosterClose:rvRosterClose, rvSortByRoom:rvSortByRoom, _rvSortRoomsAsc:_rvSortRoomsAsc,
     roomRosterOpen:roomRosterOpen, roomRosterClose:roomRosterClose, roomRosterFilter:roomRosterFilter,
