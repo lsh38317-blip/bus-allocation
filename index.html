@@ -2198,7 +2198,7 @@ tbody td{padding:10px 12px;vertical-align:middle;color:var(--text2);}
                   처리
                 </button>
                 <div class="vw-sep"></div>
-                <button class="btn btn-danger btn-sm" onclick="vwClearAllConfirm()">🗑 등록데이터 초기화</button>
+                <button class="btn btn-danger btn-sm" id="vwBtnClearAll" onclick="vwClearAllConfirm()">🗑 등록데이터 초기화</button>
                 <button class="btn btn-green btn-sm" onclick="exportExcel()">⬇️ 등록데이터 CSV</button>
                 <!-- [v260] 엑셀업로드시간: 등록데이터 CSV 버튼 뒤로 이동 -->
                 <div class="vw-sep"></div>
@@ -3701,39 +3701,35 @@ function _vwFilterExcludedRows(hdrs, rows){
   });
   return { rows: filtered, visitorExcluded: visitorExcluded, refundExcluded: refundExcluded };
 }
-// [v505] 업로드 파일의 연도/행사명이 화면 선택값(수양회연도/수양회종류)과 다르면 처리 중단하기 위한 검증
-// CSV에 해당 컬럼이 없으면 비교 자체를 생략(값이 다른 것과 컬럼이 없는 것은 다름)
+// [v505] 업로드 파일의 연도가 화면 선택값(수양회연도)과 다르면 처리 중단하기 위한 검증
+// [v548] 행사명↔수양회종류 비교 제거 — 접수 파일의 "행사명"은 참석부서 구분(성인/대학생/청년/
+//        중고등부/중국선교부/시각선교부 등)이며 수양회종류(하계/동계 등)가 아니므로 비교 대상이 아님.
+//        (기존엔 행사명 '성인' ≠ 수양회종류 '동계'로 항상 불일치 판정되어 정상 파일 업로드가 차단됨)
+// [v548] 연도 비교를 첫 행 기준 → 연도 값이 있는 모든 행 기준으로 변경(다른 연도가 한 행이라도 섞이면 중단)
+// CSV에 연도 컬럼이 없으면 비교 자체를 생략(값이 다른 것과 컬럼이 없는 것은 다름)
 function _vwCheckYearEventMismatch(hdrs, rows){
   var norm=function(s){ return s.trim().toLowerCase().replace(/\s+/g,'').replace(/[\/\-_\(\)]/g,'').replace(/코드$/,'code'); };
   function findCol(aliases){
     return hdrs.find(function(h){ return aliases.some(function(a){ return norm(h)===norm(a); }); }) || null;
   }
-  var yearCol  = findCol(['연도','year','년도','연 도']);
-  var eventCol = findCol(['행사명','행사','event','행 사명']);
-  if(!yearCol && !eventCol) return false;
+  var yearCol = findCol(['연도','year','년도','연 도']);
+  if(!yearCol) return false;
 
-  var selYear   = String(($id('inpYear')   && $id('inpYear').value)  ||'').trim();
-  var selSeason = String(($id('inpSeason') && $id('inpSeason').value)||'').trim();
+  var selYear = String(($id('inpYear') && $id('inpYear').value)||'').trim();
 
-  // 값이 있는 첫 행 기준으로 비교 (업로드 파일은 통상 단일 연도·단일 행사 배치)
-  var sample = rows.find(function(r){
-    return (yearCol && String(r[yearCol]||'').trim()) || (eventCol && String(r[eventCol]||'').trim());
+  // 연도 값이 비어있는 행은 판단 대상에서 제외, 값이 있는 행 중 하나라도 다르면 불일치
+  return rows.some(function(r){
+    var fy = String(r[yearCol]||'').trim();
+    return fy && fy !== selYear;
   });
-  if(!sample) return false;
-
-  var fileYear  = yearCol  ? String(sample[yearCol]||'').trim()  : '';
-  var fileEvent = eventCol ? String(sample[eventCol]||'').trim() : '';
-
-  var yearMismatch  = fileYear  && fileYear  !== selYear;
-  var eventMismatch = fileEvent && fileEvent !== selSeason;
-  return yearMismatch || eventMismatch;
 }
 
 // ── 공통 데이터 처리 ─────────────────────────────────
 function vwProcessData(hdrs, rows, filename){
-  // [v505] 화면 선택값과 파일의 연도/행사명이 다르면 처리 자체를 중단
+  // [v505] 화면 선택값과 파일의 연도가 다르면 처리 자체를 중단
+  // [v548] 행사명 비교 제거 → 연도만 검증, 알림 문구도 연도 기준으로 변경
   if(_vwCheckYearEventMismatch(hdrs, rows)){
-    alert('화면 선택한 수양회 연도와 수양회 종류가 상이한 파일을 업로드 하셨습니다. 파일을 확인해주세요');
+    alert('선택한 수양회 연도와 파일의 연도가 다릅니다. 파일을 확인해주세요');
     return;   // vwHeaders/vwAllRows 갱신 없이 종료 → 기존 로드 상태 그대로 유지, 미리보기 테이블도 갱신 안 됨
   }
 
@@ -9396,62 +9392,132 @@ function busResetByAssignTypeConfirm(){
   },2000);
 }
 // ── 등록데이터(참석인원명단) 전체 초기화 — 파괴적 작업, 버스배정 내역 존재 시 차단 ──
+// [v549] 참석인원관리 "등록데이터 초기화" — 화면 선택 수양회연도+수양회종류 일치 데이터만 처리
+// (기존: 참석인원명단 전체를 빈 행 1개로 overwrite → 다른 연도/종류까지 전부 삭제 + MySQL 제약 위반 위험)
+// 시트별 연도 컬럼명이 달라(참석인원명단='연도', 버스/숙소='년도', 메모리 객체='year') 모두 확인한다.
+function _vwScopeMatch(r, year, season){
+  if(!r) return false;
+  var y = String(r['연도']!=null&&r['연도']!=='' ? r['연도'] : (r['년도']!=null&&r['년도']!=='' ? r['년도'] : (r.year!=null ? r.year : ''))).trim();
+  var t = String(r['수양회종류']!=null&&r['수양회종류']!=='' ? r['수양회종류'] : (r.retreatType!=null ? r.retreatType : '')).trim();
+  return y === String(year||'').trim() && t === String(season||'').trim();
+}
+function _vwScopeSel(){
+  return {
+    year:   String(($id('inpYear')  ||{value:''}).value||'').trim(),
+    season: String(($id('inpSeason')||{value:''}).value||'').trim()
+  };
+}
 function vwClearAllConfirm(){
   var isAdmin = currentUser && currentUser.role==='admin';
   if(!isAdmin){ showToast('관리자만 사용할 수 있습니다.','error'); return; }
 
+  var sel = _vwScopeSel();
+  var label = sel.year+'년 '+sel.season;
+  if(!sel.year || !sel.season){ showToast('수양회연도와 수양회종류를 선택해주세요.','error'); return; }
+
   if(!USE_SHEET()){
+    // 로컬 버스배정 팀/버스 데이터에는 연도·종류 정보가 없어 기존과 동일하게 존재 여부로만 확인
     if(busArriveBuses.length || busLeaveBuses.length){
       alert('버스배정 내역이 존재합니다. 버스배정 초기화 후 데이터 초기화를 진행해주세요.');
       return;
     }
-    if(!confirm('참석인원명단 전체('+retreat.length+'명)를 삭제합니다.\n이 작업은 되돌릴 수 없습니다.\n계속하시겠습니까?')) return;
-    retreat=[]; _ls.remove('retreat_data');
+    if((roomData||[]).some(function(d){ return _vwScopeMatch(d, sel.year, sel.season); })){
+      alert(label+' 숙소배정 내역이 존재합니다. 숙소배정 초기화 후 데이터 초기화를 진행해주세요.');
+      return;
+    }
+    var localTargets = retreat.filter(function(r){ return _vwScopeMatch(r, sel.year, sel.season); });
+    if(!localTargets.length){ showToast('선택한 '+label+' 등록 데이터가 없습니다.','error'); return; }
+    if(!confirm(label+' 참석인원 '+localTargets.length+'명을 삭제합니다.\n다른 연도·수양회종류 데이터는 유지됩니다.\n이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?')) return;
+    retreat = retreat.filter(function(r){ return !_vwScopeMatch(r, sel.year, sel.season); });
+    try{ _ls.set('retreat_data', JSON.stringify(retreat)); }catch(e){}
     updateStats(); renderHome(); if(typeof doSearch==='function') doSearch();
-    showToast('✅ 등록데이터 전체 삭제 완료 (로컬)','success');
+    showToast('✅ '+label+' 등록데이터 '+localTargets.length+'명 삭제 완료 (로컬)','success');
     return;
   }
 
   showLoading(true);
   Promise.all([
     apiCall({action:'getAll', sheetName:'버스배정_참석요약'}),
-    apiCall({action:'getAll', sheetName:'버스배정_귀가요약'})
+    apiCall({action:'getAll', sheetName:'버스배정_귀가요약'}),
+    apiCall({action:'getAll', sheetName:'숙소배정내역'})
   ]).then(function(results){
-    showLoading(false);
-    var hasArrive = results[0]&&results[0].success && (results[0].data||results[0].rows||[]).length>0;
-    var hasLeave  = results[1]&&results[1].success && (results[1].data||results[1].rows||[]).length>0;
-    if(hasArrive || hasLeave){
-      alert('버스배정 내역이 존재합니다. 버스배정 초기화 후 데이터 초기화를 진행해주세요.');
+    function rowsOf(res){ return (res && res.success) ? (res.data||res.rows||[]) : []; }
+    var hasBus = rowsOf(results[0]).concat(rowsOf(results[1])).some(function(r){ return _vwScopeMatch(r, sel.year, sel.season); });
+    if(hasBus){
+      showLoading(false);
+      alert(label+' 버스배정 내역이 존재합니다. 버스배정 초기화 후 데이터 초기화를 진행해주세요.');
       return;
     }
-    if(!confirm('참석인원명단 전체('+retreat.length+'명)를 삭제합니다.\n이 작업은 되돌릴 수 없습니다.\n계속하시겠습니까?')) return;
-    _vwClearAllExec();
+    var hasRoom = rowsOf(results[2]).some(function(r){ return _vwScopeMatch(r, sel.year, sel.season); });
+    if(hasRoom){
+      showLoading(false);
+      alert(label+' 숙소배정 내역이 존재합니다. 숙소배정 초기화 후 데이터 초기화를 진행해주세요.');
+      return;
+    }
+    // 대상은 화면 캐시가 아닌 서버 최신 데이터 기준으로 산정
+    return apiCall({action:'getAll', sheetName:'참석인원명단'}).then(function(res){
+      showLoading(false);
+      if(!(res && res.success)){
+        showToast('⚠️ 참석인원명단 조회 실패: '+((res&&(res.message||res.error))||'알 수 없는 오류'),'error');
+        return;
+      }
+      var targets = rowsOf(res).filter(function(r){ return _vwScopeMatch(r, sel.year, sel.season); });
+      if(!targets.length){ showToast('선택한 '+label+' 등록 데이터가 없습니다.','error'); return; }
+      if(!confirm(label+' 참석인원 '+targets.length+'명을 삭제합니다.\n다른 연도·수양회종류 데이터는 유지됩니다.\n이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?')) return;
+      _vwClearAllExec(targets, sel.year, sel.season);
+    });
   }).catch(function(e){
     showLoading(false);
-    showToast('확인 중 오류: '+e.message,'error');
+    showToast('확인 중 오류: '+(e&&e.message||e),'error');
   });
 }
-function _vwClearAllExec(){
-  showLoading(true);
-  var hdrs = ['NO'].concat(VW_COLS.map(function(c){ return c.label; }));
-  fetch(API_URL, {
-    method:'POST',
-    headers:_gasHeaders({'Content-Type':'text/plain'}),
-    body: JSON.stringify({sheetName:'참석인원명단', mode:'overwrite', headers:hdrs, rows:[hdrs.map(function(){return '';})]}),
-    redirect:'follow'
-  }).then(function(r){ return r.text(); })
-    .then(function(txt){
-      var res; try{ res=JSON.parse(txt); }catch(e){ res={success:false}; }
-      showLoading(false);
-      if(res && res.success!==false){
-        retreat=[]; _ls.remove('retreat_data');
-        updateStats(); renderHome(); if(typeof doSearch==='function') doSearch();
-        showToast('✅ 등록데이터 전체 삭제 완료','success');
+// [v549] 대상 행만 접수ID 기준 순차 삭제 — vwConfirmUpload(v190/v193/v196)와 동일 패턴
+// 참석인원명단 삭제 성공 시 탑승자_참석/귀가의 같은 접수ID도 정리(없으면 실패 무시)
+function _vwClearAllExec(targets, year, season){
+  var label = year+'년 '+season;
+  var items = [], noIdCnt = 0;
+  (targets||[]).forEach(function(r){
+    var rid = String(r['접수ID']||r.receiptId||'').trim();
+    if(rid) items.push({id:rid, name:String(r['성명']||r.name||'').trim()});
+    else noIdCnt++;
+  });
+  var btn = $id('vwBtnClearAll');
+  var btnTxt = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; }
+  var okCnt = 0, failedNames = [];
+  function finish(){
+    if(btn){ btn.disabled = false; btn.textContent = btnTxt; }
+    var p = (typeof loadData==='function') ? loadData({silent:true}) : null;
+    Promise.resolve(p).catch(function(){}).then(function(){
+      if(failedNames.length){
+        showToast('❌ 삭제 실패 '+failedNames.length+'명: '+failedNames.slice(0,5).join(', ')
+          +(failedNames.length>5?' 외 '+(failedNames.length-5)+'명':'')
+          +' (나머지 '+okCnt+'명은 정상 삭제됨)','error');
       } else {
-        showToast('⚠️ 삭제 실패: '+(res&&res.error||'알 수 없는 오류'),'error');
+        showToast('✅ '+label+' 등록데이터 '+okCnt+'명 삭제 완료','success');
       }
-    })
-    .catch(function(e){ showLoading(false); showToast('서버 오류: '+e.message,'error'); });
+      if(noIdCnt){
+        setTimeout(function(){ showToast('접수ID가 없는 '+noIdCnt+'명은 삭제하지 못했습니다. 개별 확인이 필요합니다.','error'); }, 1200);
+      }
+    });
+  }
+  function next(i){
+    if(i >= items.length){ finish(); return; }
+    var it = items[i];
+    if(btn) btn.textContent = '삭제 중... '+(i+1)+'/'+items.length;
+    apiCall({action:'delete', sheetName:'참석인원명단', id:it.id})
+      .then(function(res){
+        if(res && res.success){
+          okCnt++;
+          return apiCall({action:'delete', sheetName:'탑승자_참석', id:it.id}).catch(function(){})
+            .then(function(){ return apiCall({action:'delete', sheetName:'탑승자_귀가', id:it.id}).catch(function(){}); });
+        }
+        failedNames.push((it.name||it.id)+(res&&res.message?'('+res.message+')':''));
+      })
+      .catch(function(){ failedNames.push(it.name||it.id); })
+      .then(function(){ next(i+1); });
+  }
+  next(0);
 }
 // ── 탭별 초기화: 팀 관리 탭의 참석/귀가 전환 기준 ─────────────────────
 // type: 'arrive' | 'leave'
@@ -12435,7 +12501,7 @@ var USE_SHEET   = function(){ return !!API_URL && API_URL.startsWith('http'); };
 // ── 캐시 버전 관리 ─────────────────────────────────────
 // VW_COLS 기준 새 스키마(event/parish/district/group 등)로 변경됐으므로
 // 구형 캐시(hocha/busNum/leaveBusNum 키 사용)를 자동 무효화
-var CACHE_VERSION = 'v547_roomview_name_search_click_only';
+var CACHE_VERSION = 'v549_vw_reset_export_scope_year_season';
 (function invalidateOldCache(){
   try {
     var savedVer = localStorage.getItem('retreat_cache_ver');
@@ -20483,8 +20549,12 @@ function _exportBusAssign(r, which){
 
 function exportExcel() {
   if(!retreat.length){ showToast('등록된 데이터가 없습니다.','error'); return; }
+  // [v549] 화면 선택 수양회연도+수양회종류 일치 데이터만 내보냄(NO는 1부터 재부여, 파일명은 기존 유지)
+  var _sel = _vwScopeSel();
+  var scoped = retreat.filter(function(r){ return _vwScopeMatch(r, _sel.year, _sel.season); });
+  if(!scoped.length){ showToast('선택한 '+_sel.year+'년 '+_sel.season+' 등록 데이터가 없습니다.','error'); return; }
   var nameIdx = KEYS.indexOf('name');
-  var rows=[['NO'].concat(COLS)].concat(retreat.map(function(r, i){
+  var rows=[['NO'].concat(COLS)].concat(scoped.map(function(r, i){
     return [i+1].concat(KEYS.map(function(k, ki){
       if(k==='prevAttend') return r[k]==='예'?'전참':'해당없음';
       if(k==='busNum')      return _exportBusAssign(r,'arrive');
